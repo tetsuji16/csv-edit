@@ -15,6 +15,18 @@ Fixed
 - The quick filter (and Copy/Delete after Select All with a filter) matches
   each cell on its own, so a search no longer matches text that spans two
   adjacent cells.
+- Typing or pasting into the empty row below the data now adds a record as
+  wide as the table and keeps the file's final newline (it used to remove the
+  newline and leave a short, ragged row).
+- Inserting columns no longer turns the file's final newline into a row of
+  empty cells, and moving columns no longer drops empty trailing cells from
+  rows.
+- Pasting text that contains a stray quote (`"Hello`, `"Hi" there`) keeps the
+  quote characters, and pasting copied empty cells now clears them.
+- Editing the first cell of a file with a byte order mark keeps the mark, and
+  Find/Replace sees the first cell without it.
+- Links ending in a closing parenthesis that is part of the URL (for example
+  Wikipedia links) are no longer cut short.
 
 ## 0.2.0 — 2026-10-17
 

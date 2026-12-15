@@ -4,6 +4,7 @@ import * as path from 'path';
 import { applyDataTool, DataToolOptions, DataToolRequest, validateCsvRows } from './data-tools';
 import { buildCopyAllRows, rowMatchesQuickFilter, rowsToClipboardTsv } from './clipboard-tsv';
 import { countTrailingEmptyRows, sortRowsByColumn } from './sort-rows';
+import { insertColumnsIntoRows, reorderColumnsInRows, splitFileEnd } from './row-ops';
 import { getWebviewStrings, WebviewStrings } from './webview-i18n';
 import { CsvDocumentModel } from './csv-document-model';
 import { parseWebviewMessage } from './webview-protocol';
@@ -724,7 +725,14 @@ class CsvEditorController {
           : undefined;
 
       const { data: nextData, trimmed, createdRow, createdCol } = this.mutateDataForEdit(data, row, col, value);
-      structuralChange = !!(trimmed || createdRow || createdCol || row >= hadRows || col >= hadColsAtRow);
+      // The empty line after a final newline is where new records are typed;
+      // filling it appends a record, so take the structural path.
+      const appendStart = splitFileEnd(snapshot.rows).body.length;
+      structuralChange = !!(trimmed || createdRow || createdCol || row >= hadRows || col >= hadColsAtRow ||
+        (row >= appendStart && value !== ''));
+      if (structuralChange) {
+        CsvEditorController.normalizeRowsAfterAppend(nextData, snapshot.rows);
+      }
 
       if (!structuralChange && previousValue === value) {
         return;
@@ -802,6 +810,10 @@ class CsvEditorController {
         if (col >= (data[row]?.length ?? 0)) {
           continue;
         }
+        // The empty line after a final newline is not a cell of the table.
+        if (row === data.length - 1 && splitFileEnd(data).end.length) {
+          continue;
+        }
         const raw = (replacement as any).value;
         const nextValue = raw === undefined || raw === null ? '' : String(raw);
         if ((data[row][col] ?? '') === nextValue) {
@@ -845,15 +857,26 @@ class CsvEditorController {
     // The clipboard is always TSV (matching our copy output and spreadsheet
     // apps); delimiter auto-detection would split values such as "a, b".
     const parsed = Papa.parse(text, { dynamicTyping: false, delimiter: '\t' });
-    const rowsRaw = Array.isArray(parsed.data) ? parsed.data : [];
+    // Plain text with a stray quote (`"Hello`, `"Hi" there`) is not quoted TSV:
+    // quote parsing would drop or move the quote characters, so take the text
+    // literally instead, one line per row and one tab per cell.
+    const malformedQuotes = parsed.errors.some(error => error.type === 'Quotes');
+    const rowsRaw: unknown[] = malformedQuotes
+      ? text.split(/\r\n|\n|\r/).map(line => line.split('\t'))
+      : Array.isArray(parsed.data) ? parsed.data : [];
     const matrix: string[][] = rowsRaw.map(rawRow => {
       if (Array.isArray(rawRow)) {
         return rawRow.map(cell => String(cell ?? ''));
       }
       return [String(rawRow ?? '')];
     });
-    while (matrix.length > 0 && matrix[matrix.length - 1].every(value => value === '')) {
-      matrix.pop();
+    // Drop only the empty line left by a trailing newline (spreadsheets end
+    // copied ranges with one). A copied row of empty cells ("\t") is data.
+    if (matrix.length > 1 && /[\r\n]$/.test(text)) {
+      const last = matrix[matrix.length - 1];
+      if (last.length <= 1 && (last[0] ?? '') === '') {
+        matrix.pop();
+      }
     }
     if (matrix.length === 0) {
       return [];
@@ -1029,9 +1052,15 @@ class CsvEditorController {
       if (!pasteResult.changed) {
         return;
       }
+      // Pasting into the empty line after a final newline appends records.
+      const appendStart = splitFileEnd(snapshot.rows).body.length;
+      const appends = pasteResult.structuralChange || pasteResult.updates.some(update => update.row >= appendStart);
+      if (appends) {
+        CsvEditorController.normalizeRowsAfterAppend(data, snapshot.rows);
+      }
 
       let newCsvText: string | undefined;
-      if (!pasteResult.structuralChange) {
+      if (!appends) {
         newCsvText = CsvEditorProvider.applyFieldUpdatesPreservingFormat(oldText, separator, pasteResult.updates);
       }
       if (newCsvText === undefined) {
@@ -1190,9 +1219,9 @@ class CsvEditorController {
       return;
     }
 
-    const separator = this.getSeparator();
-    const parsed = Papa.parse(this.document.getText(), { dynamicTyping: false, delimiter: separator });
-    const data = this.trimTrailingEmptyRows((parsed.data || []) as string[][]);
+    // Use the cached document model: it strips a byte order mark, so a match
+    // in the first cell (and a later replace there) sees the real value.
+    const data = this.trimTrailingEmptyRows(this.parseCurrentRows());
     const hiddenRows = this.getHiddenRows();
     const offset = Math.min(Math.max(0, hiddenRows), data.length);
     const matches: Array<{ row: number; col: number; value: string }> = [];
@@ -1225,6 +1254,26 @@ class CsvEditorController {
   // - Empty edits on non-existent virtual row/col are ignored
   // - Non-empty edits expand rows/cols as needed
   // - When editing the last row, trailing empty rows are trimmed
+  /**
+   * Typing in the empty row below the data appends a record. Give new records
+   * the table's width (so one typed value does not make a ragged row) and keep
+   * the final newline that the file had.
+   */
+  private static normalizeRowsAfterAppend(next: string[][], before: string[][]): void {
+    const { body, end } = splitFileEnd(before);
+    const width = body.reduce((max, r) => Math.max(max, r.length), 0);
+    for (let r = body.length; r < next.length; r++) {
+      const added = next[r];
+      if (!added.some(value => value !== '')) {continue;}
+      while (added.length < width) {added.push('');}
+    }
+    const last = next[next.length - 1];
+    const endsWithBlank = !!last && last.length <= 1 && (last[0] ?? '') === '';
+    if (end.length && next.length && !endsWithBlank) {
+      next.push(['']);
+    }
+  }
+
   private mutateDataForEdit(data: string[][], row: number, col: number, value: string): { data: string[][]; trimmed: boolean; createdRow: boolean; createdCol: boolean } {
     // Work on the same array instance (callers pass freshly parsed data)
     const hadRows = data.length;
@@ -1288,13 +1337,7 @@ class CsvEditorController {
     const separator = this.getSeparator();
     const text = this.document.getText();
     // Reuse the cached parse snapshot (copy, since insertColumn mutates in place).
-    const data = this.documentModel.read(this.document.version, text, separator).rows.map(row => row.slice());
-    for (const row of data) {
-      if (index > row.length) {
-        while (row.length < index) {row.push('');}
-      }
-      row.splice(index, 0, '');
-    }
+    const data = insertColumnsIntoRows(this.documentModel.read(this.document.version, text, separator).rows, index, 1);
     const newText = this.serializeRows(data, separator);
     const fullRange = new vscode.Range(
       0, 0,
@@ -1314,15 +1357,7 @@ class CsvEditorController {
     const separator = this.getSeparator();
     const text = this.document.getText();
     // Reuse the cached parse snapshot (copy, since insertColumns mutates in place).
-    const data = this.documentModel.read(this.document.version, text, separator).rows.map(row => row.slice());
-    for (let k = 0; k < count; k++) {
-      for (const row of data) {
-        if (index > row.length) {
-          while (row.length < index) {row.push('');}
-        }
-        row.splice(index, 0, '');
-      }
-    }
+    const data = insertColumnsIntoRows(this.documentModel.read(this.document.version, text, separator).rows, index, count);
     const newText = this.serializeRows(data, separator);
     const fullRange = new vscode.Range(
       0, 0,
@@ -1577,14 +1612,7 @@ class CsvEditorController {
       const { reordered: columnOrder, changed } = this.reorderByIndices(sourceOrder, indices, beforeIndex);
       if (!changed) {return;}
 
-      const reorderedData = data.map(row => {
-        const normalized = Array.from({ length: numColumns }, (_, i) => row[i] ?? '');
-        const next = columnOrder.map(colIdx => normalized[colIdx] ?? '');
-        while (next.length > 0 && next[next.length - 1] === '') {
-          next.pop();
-        }
-        return next;
-      });
+      const reorderedData = reorderColumnsInRows(data, columnOrder);
 
       const newText = this.serializeRows(reorderedData, separator);
       const fullRange = new vscode.Range(
@@ -2282,6 +2310,13 @@ class CsvEditorController {
       if (trailingMatch) {
         trailing = trailingMatch[0];
         matched = matched.slice(0, -trailing.length);
+        // Keep a closing parenthesis that belongs to the URL, as in
+        // https://en.wikipedia.org/wiki/Foo_(bar).
+        const count = (text: string, ch: string) => text.split(ch).length - 1;
+        while (trailing.startsWith(')') && count(matched, '(') > count(matched, ')')) {
+          matched += ')';
+          trailing = trailing.slice(1);
+        }
       }
       if (!matched) {
         return rawMatch;
@@ -2729,6 +2764,13 @@ export class CsvEditorProvider implements vscode.CustomTextEditorProvider {
       return text;
     }
 
+    // A byte order mark is not part of the first field: parse past it (so a
+    // quoted first field is recognised) and keep it when that field changes.
+    if (text.charCodeAt(0) === 0xfeff) {
+      const rest = CsvEditorProvider.applyFieldUpdatesPreservingFormat(text.slice(1), delimiter, [...deduped.values()]);
+      return rest === undefined ? undefined : text[0] + rest;
+    }
+
     const spans = CsvEditorProvider.parseCsvFieldSpans(text, delimiter);
     const edits: Array<{ start: number; end: number; replacement: string }> = [];
 
@@ -2862,14 +2904,13 @@ export class CsvEditorProvider implements vscode.CustomTextEditorProvider {
       const numColumns = rows.reduce((max, row) => Math.max(max, row.length), 0);
       const sourceOrder = Array.from({ length: numColumns }, (_, i) => i);
       const orderResult = c.reorderByIndices(sourceOrder, indices, beforeIndex);
-      return rows.map((row: string[]) => {
-        const normalized = Array.from({ length: numColumns }, (_, i) => row[i] ?? '');
-        const next = orderResult.reordered.map((colIdx: number) => normalized[colIdx] ?? '');
-        while (next.length > 0 && next[next.length - 1] === '') {
-          next.pop();
-        }
-        return next;
-      });
+      return reorderColumnsInRows(rows, orderResult.reordered);
+    },
+    editRows(rows: string[][], row: number, col: number, value: string): string[][] {
+      const c: any = new (CsvEditorController as any)({} as any);
+      const result = c.mutateDataForEdit(rows.map(r => r.slice()), row, col, value);
+      (CsvEditorController as any).normalizeRowsAfterAppend(result.data, rows);
+      return result.data;
     },
     mutateDataForEdit(data: string[][], row: number, col: number, value: string): { data: string[][]; trimmed: boolean; createdRow: boolean; createdCol: boolean } {
       const c: any = new (CsvEditorController as any)({} as any);
