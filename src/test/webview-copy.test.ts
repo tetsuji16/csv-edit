@@ -67,4 +67,7 @@ test('select-all tracking is invalidated by later selection changes', () => {
 test('quick filter ignores the serial index and re-applies to loaded chunks', () => {
   assert.ok(source.includes(".filter(cell => cell.getAttribute('data-col') !== '-1')"));
   assert.ok(source.includes("window.addEventListener('csvChunkLoaded', () => { if (quickFilterQuery) applyQuickFilter(); });"));
+  // The filter matches cell by cell, like rowMatchesQuickFilter, never across cells.
+  assert.ok(source.includes("cells.some(cell => (cell.textContent || '').toLocaleLowerCase().includes(query))"));
+  assert.ok(!source.includes("cells.map(cell => cell.textContent).join('')"));
 });

@@ -49,6 +49,14 @@ export function applyDataTool(
   options: DataToolOptions = {}
 ): DataToolResult {
   let rows = cloneRows(source);
+  // The empty row that follows a final newline is the end of the file, not a
+  // record: no tool may remove it (that would drop the newline) or count it.
+  const last = rows[rows.length - 1];
+  const fileEnd = last && last.length <= 1 && (last[0] ?? '') === '' ? rows.pop() : undefined;
+  const finish = (result: DataToolResult): DataToolResult => {
+    if (fileEnd) {result.rows.push(fileEnd);}
+    return result;
+  };
   let changedCells = 0;
   let removedRows = 0;
   const samples: DataToolResult['samples'] = [];
@@ -59,7 +67,7 @@ export function applyDataTool(
     const before = rows.length;
     rows = rows.filter((row, index) => protectedRows.has(index) || row.some(value => value !== ''));
     removedRows = before - rows.length;
-    return { rows, changedCells, removedRows, samples };
+    return finish({ rows, changedCells, removedRows, samples });
   }
 
   if (request.action === 'removeDuplicates') {
@@ -76,7 +84,7 @@ export function applyDataTool(
       seen.add(key);
       return true;
     });
-    return { rows, changedCells, removedRows, samples };
+    return finish({ rows, changedCells, removedRows, samples });
   }
 
   // Fill empty also targets cells missing from short (ragged) rows.
@@ -103,7 +111,7 @@ export function applyDataTool(
     });
   });
 
-  return { rows, changedCells, removedRows, samples };
+  return finish({ rows, changedCells, removedRows, samples });
 }
 
 /**
