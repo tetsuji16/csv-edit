@@ -317,11 +317,11 @@ const applyQuickFilter = () => {
   let total = 0;
   table.querySelectorAll('tbody tr').forEach(row => {
     const cells = Array.from(row.querySelectorAll('td[data-col]')).filter(cell => cell.getAttribute('data-col') !== '-1');
-    const text = cells.map(cell => cell.textContent).join('');
     const isVirtual = cells.every(cell => Number(cell.getAttribute('data-row')) > LAST_BODY_ROW || !DATA_ROW_COUNT);
     if (!isVirtual) total++;
     // The trailing virtual row stays visible only while no filter is active.
-    const visible = !query || (!isVirtual && text.toLocaleLowerCase().includes(query));
+    // Match cell by cell so a query never spans two adjacent cells.
+    const visible = !query || (!isVirtual && cells.some(cell => (cell.textContent || '').toLocaleLowerCase().includes(query)));
     row.style.display = visible ? '' : 'none';
     if (visible) shown++;
   });

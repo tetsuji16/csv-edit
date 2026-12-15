@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { applyDataTool, DataToolOptions, DataToolRequest, validateCsvRows } from './data-tools';
 import { buildCopyAllRows, rowMatchesQuickFilter, rowsToClipboardTsv } from './clipboard-tsv';
+import { countTrailingEmptyRows, sortRowsByColumn } from './sort-rows';
 import { getWebviewStrings, WebviewStrings } from './webview-i18n';
 import { CsvDocumentModel } from './csv-document-model';
 import { parseWebviewMessage } from './webview-protocol';
@@ -1396,71 +1397,13 @@ class CsvEditorController {
     const hidden       = this.getHiddenRows();
 
     const text   = this.document.getText();
-    // Reuse the cached parse snapshot (copy, since sortColumn mutates in place).
-    const rows   = this.trimTrailingEmptyRows(
-      this.documentModel.read(this.document.version, text, separator).rows.map(row => row.slice())
-    );
-    const treatHeader  = this.getEffectiveHeader(rows, this.getHiddenRows());
+    const rows   = this.documentModel.read(this.document.version, text, separator).rows;
+    const treatHeader = this.getEffectiveHeader(this.trimTrailingEmptyRows(rows), hidden);
+    const sorted = sortRowsByColumn(rows, index, ascending, treatHeader, hidden);
+    // Keep the document's tail (for example the final newline) as it was.
+    const tail = rows.slice(rows.length - countTrailingEmptyRows(rows));
 
-    const offset = Math.min(Math.max(0, hidden), rows.length);
-    let header: string[] = [];
-    let body:   string[][] = [];
-
-    if (treatHeader && offset < rows.length) {
-      header = rows[offset];
-      body   = rows.slice(offset + 1);
-    } else {
-      body   = rows.slice(offset);
-    }
-
-    const cmp = (a: string, b: string) => {
-      const sa = (a ?? '').trim();
-      const sb = (b ?? '').trim();
-      const aEmpty = sa === '';
-      const bEmpty = sb === '';
-      if (aEmpty && bEmpty) {return 0;}
-      if (aEmpty) {return 1;} // empty sorts last
-      if (bEmpty) {return -1;}
-
-      // Dates take precedence over numeric compare (avoid parseFloat on ISO)
-      const aIsDate = this.isDate(sa);
-      const bIsDate = this.isDate(sb);
-      if (aIsDate && bIsDate) {
-        const da = Date.parse(sa);
-        const db = Date.parse(sb);
-        if (!isNaN(da) && !isNaN(db)) {return da - db;}
-      }
-
-      const na = parseFloat(sa), nb = parseFloat(sb);
-      if (!isNaN(na) && !isNaN(nb)) {return na - nb;}
-      return sa.localeCompare(sb, undefined, { sensitivity: 'base' });
-    };
-
-    body.sort((r1, r2) => {
-      const left = r1[index] ?? '';
-      const right = r2[index] ?? '';
-      const diff = cmp(left, right);
-      // Empty cells stay at the bottom in both directions. Reversing the whole
-      // comparator would unexpectedly move them to the top for descending sort.
-      if (left.trim() === '' || right.trim() === '') {return diff;}
-      return ascending ? diff : -diff;
-    });
-
-    const prefix = rows.slice(0, offset);
-    const combined = treatHeader ? [...prefix, header, ...body] : [...prefix, ...body];
-
-    // Sanitize before unparse: ensure undefined/null/NaN become empty strings
-    const sanitized: string[][] = combined.map(r => r.map((v: any) => {
-      if (v === undefined || v === null) {return '';}
-      const t = typeof v;
-      if (t === 'number') {
-        return Number.isNaN(v) ? '' : String(v);
-      }
-      const s = String(v);
-      return s.toLowerCase() === 'nan' ? '' : s;
-    }));
-
-    const newCsv = this.serializeRows(sanitized, separator);
+    const newCsv = this.serializeRows([...sorted, ...tail], separator);
 
     const fullRange = new vscode.Range(
       0, 0,
@@ -2892,67 +2835,7 @@ export class CsvEditorProvider implements vscode.CustomTextEditorProvider {
   public static __test = {
     // Pure helper mirroring sort behavior; returns combined rows after sort.
     sortByColumn(rows: string[][], index: number, ascending: boolean, treatHeader: boolean, hiddenRows: number): string[][] {
-      // Trim trailing empty rows like runtime before sorting
-      const isEmpty = (r: string[] | undefined) => {
-        if (!r || r.length === 0) {return true;}
-        for (let i = 0; i < r.length; i++) { if ((r[i] ?? '') !== '') {return false;} }
-        return true;
-      };
-      let end = rows.length;
-      while (end > 0 && isEmpty(rows[end - 1])) { end--; }
-      const trimmed = rows.slice(0, end);
-
-      const offset = Math.min(Math.max(0, hiddenRows), trimmed.length);
-      let header: string[] = [];
-      let body:   string[][] = [];
-      if (treatHeader && offset < trimmed.length) {
-        header = trimmed[offset];
-        body   = trimmed.slice(offset + 1);
-      } else {
-        body   = trimmed.slice(offset);
-      }
-      const isDateStr = (v: string) => {
-        const s = (v ?? '').trim();
-        if (!s) {return false;}
-        const isoDate = /^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
-        const isoSlash = /^\d{4}\/\d{2}\/\d{2}$/;
-        return isoDate.test(s) || isoSlash.test(s);
-      };
-      const cmp = (a: string, b: string) => {
-        const sa = (a ?? '').trim();
-        const sb = (b ?? '').trim();
-        const aEmpty = sa === '';
-        const bEmpty = sb === '';
-        if (aEmpty && bEmpty) {return 0;}
-        if (aEmpty) {return 1;} // empty sorts last
-        if (bEmpty) {return -1;}
-        if (isDateStr(sa) && isDateStr(sb)) {
-          const da = Date.parse(sa);
-          const db = Date.parse(sb);
-          if (!isNaN(da) && !isNaN(db)) {return da - db;}
-        }
-        const na = parseFloat(sa), nb = parseFloat(sb);
-        if (!isNaN(na) && !isNaN(nb)) {return na - nb;}
-        return sa.localeCompare(sb, undefined, { sensitivity: 'base' });
-      };
-      body.sort((r1, r2) => {
-        const left = r1[index] ?? '';
-        const right = r2[index] ?? '';
-        const diff = cmp(left, right);
-        if (left.trim() === '' || right.trim() === '') {return diff;}
-        return ascending ? diff : -diff;
-      });
-      const prefix = trimmed.slice(0, offset);
-
-      // Apply same sanitation used before unparse in runtime path
-      const combined = (treatHeader ? [...prefix, header, ...body] : [...prefix, ...body]).map(r => r.map((v: any) => {
-        if (v === undefined || v === null) {return '';}
-        const t = typeof v;
-        if (t === 'number') {return Number.isNaN(v) ? '' : String(v);}
-        const s = String(v);
-        return s.toLowerCase() === 'nan' ? '' : s;
-      }));
-      return combined;
+      return sortRowsByColumn(rows, index, ascending, treatHeader, hiddenRows);
     },
     computeColumnWidths(data: string[][]): number[] {
       const c: any = new (CsvEditorController as any)({} as any);

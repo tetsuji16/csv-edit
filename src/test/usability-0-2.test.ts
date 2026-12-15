@@ -39,8 +39,10 @@ test('fill empty pads ragged rows but ignores blank lines', () => {
 });
 
 test('remove empty rows keeps protected rows; duplicates honour the column scope', () => {
-  const kept = applyDataTool([[''], ['x'], ['']], { action: 'removeEmptyRows' }, { protectedRows: [0] });
-  assert.deepEqual(kept.rows, [[''], ['x']]);
+  const kept = applyDataTool([[''], ['x'], [''], ['y'], ['']], { action: 'removeEmptyRows' }, { protectedRows: [0] });
+  // The blank line in the middle goes; the final-newline row is the file end.
+  assert.deepEqual(kept.rows, [[''], ['x'], ['y'], ['']]);
+  assert.equal(kept.removedRows, 1);
   const dupes = applyDataTool([['id', 'v'], ['1', 'a'], ['1', 'b'], ['2', 'a']], { action: 'removeDuplicates', columns: [0] }, { protectedRows: [0] });
   assert.deepEqual(dupes.rows, [['id', 'v'], ['1', 'a'], ['2', 'a']]);
 });

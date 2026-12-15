@@ -16,6 +16,12 @@ test('rowMatchesQuickFilter is a case-insensitive substring match', () => {
   assert.ok(!rowMatchesQuickFilter(['Bob', 'Osaka'], 'tok'));
 });
 
+test('rowMatchesQuickFilter never matches text spanning two cells', () => {
+  assert.ok(!rowMatchesQuickFilter(['a', 'b'], 'ab'));
+  assert.ok(!rowMatchesQuickFilter(['Tok', 'yo'], 'tokyo'));
+  assert.ok(rowMatchesQuickFilter(['Tok', 'Tokyo'], 'tokyo'));
+});
+
 test('buildCopyAllRows skips preamble rows, pads ragged rows, and filters only the body', () => {
   const data = [['# preamble'], ['name', 'city'], ['Alice', 'Tokyo'], ['Bob'], ['Carol', 'Kyoto']];
   assert.deepEqual(buildCopyAllRows(data, 1, true, ''), [['name', 'city'], ['Alice', 'Tokyo'], ['Bob', ''], ['Carol', 'Kyoto']]);

@@ -11,10 +11,11 @@ export function rowsToClipboardTsv(rows: string[][]): string {
 }
 
 // Mirrors the webview quick filter: case-insensitive substring match against
-// the row's data cells concatenated (the serial index column is ignored).
+// each data cell (the serial index column is ignored). Matching cell by cell
+// keeps a query from matching text that spans two adjacent cells.
 export function rowMatchesQuickFilter(row: string[], query: string): boolean {
   const needle = query.toLocaleLowerCase();
-  return !needle || row.join('').toLocaleLowerCase().includes(needle);
+  return !needle || row.some(value => (value ?? '').toLocaleLowerCase().includes(needle));
 }
 
 // Rows the grid shows: skip hidden preamble rows, pad ragged rows to the
